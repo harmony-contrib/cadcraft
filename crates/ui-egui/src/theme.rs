@@ -349,6 +349,8 @@ pub fn install_fonts(ctx: &egui::Context, language: &str) {
             paths.extend(japanese_font());
         }
         paths.extend(cjk_font());
+        #[cfg(target_env = "ohos")]
+        paths.extend(OHOS_CJK_FONTS.iter().map(std::path::Path::new).filter(|p| p.is_file()));
         paths.dedup();
         added.extend(
             paths
@@ -411,6 +413,8 @@ fn system_ui_candidates() -> &'static [&'static str] {
         &["C:\\Windows\\Fonts\\segoeui.ttf", "C:\\Windows\\Fonts\\arial.ttf"]
     } else {
         &[
+            #[cfg(target_env = "ohos")]
+            "/system/fonts/HarmonyOS_Sans.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/TTF/DejaVuSans.ttf",
             "/usr/share/fonts/noto/NotoSans-Regular.ttf",
@@ -513,6 +517,9 @@ fn read_capped(path: &std::path::Path, max: u64) -> Option<Vec<u8>> {
     (!bytes.is_empty() && bytes.len() as u64 <= max).then_some(bytes)
 }
 
+#[cfg(target_env = "ohos")]
+const OHOS_CJK_FONTS: &[&str] = &["/system/fonts/HarmonyOS_Sans_SC.ttf", "/system/fonts/HarmonyOS_Sans_TC.ttf", "/system/fonts/HarmonyOS_Sans.ttf"];
+
 /// An installed font with Chinese characters, for the Chinese interface; fonts are never bundled
 /// (only looked for where the OS or common packages put them). Checked once.
 pub fn cjk_font() -> Option<&'static std::path::Path> {
@@ -521,6 +528,9 @@ pub fn cjk_font() -> Option<&'static std::path::Path> {
         static FOUND: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
         FOUND
             .get_or_init(|| {
+                #[cfg(target_env = "ohos")]
+                let candidates = OHOS_CJK_FONTS;
+                #[cfg(not(target_env = "ohos"))]
                 let candidates: &[&str] = if cfg!(target_os = "macos") {
                     &["/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/STHeiti Light.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc"]
                 } else if cfg!(windows) {

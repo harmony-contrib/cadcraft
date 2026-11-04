@@ -66,6 +66,7 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.dialog.parameters", "Parameters Manager", &["Window", "Parameters Manager"], None),
     ("ui.dialog.dsettings", "Drafting Settings...", &[], None),
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_env = "ohos"))]
     ("ui.updates.check", "Check for Updates…", &["Help", "Check for Updates…"], None),
     ("ui.dialog.about", "About CADCraft", &["Help", "About CADCraft"], None),
     ("ui.dialog.commands", "Command Reference", &["Help", "CADCraft Help"], Some("F1")),
@@ -468,11 +469,13 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             app.ui.dialog = Some(id.trim_start_matches("ui.dialog.").to_string());
             Ok(Value::Null)
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))]
         "ui.updates.check" => {
             crate::updates_ui::check_now(app);
             Ok(Value::Null)
         }
+        #[cfg(target_env = "ohos")]
+        "ui.updates.check" => Err("Install updates through the system app manager.".into()),
         "ui.dialog.close" => {
             app.ui.dialog = None;
             Ok(Value::Null)
@@ -598,7 +601,14 @@ pub fn tree(app: &CadApp) -> Vec<(String, Vec<Entry>)> {
         for (i, seg) in rest.iter().enumerate() {
             if i + 1 == n {
                 cur.push(Entry::Item {
-                    label: if seg.is_empty() { label.to_string() } else { seg.to_string() },
+                    label: {
+                        let text = if seg.is_empty() { label } else { seg };
+                        if app.services.branding.is_some() && text.contains("CADCraft") {
+                            crate::branding::label(app.services.branding, crate::i18n::t(text))
+                        } else {
+                            text.to_string()
+                        }
+                    },
                     id: id.to_string(),
                     shortcut: shortcut.map(str::to_string),
                     enabled,

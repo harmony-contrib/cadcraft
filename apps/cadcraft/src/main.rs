@@ -159,6 +159,7 @@ pub fn install_io() {
 
 fn services() -> Services {
     Services {
+        branding: None,
         pick_open: Some(Box::new(|| {
             rfd::FileDialog::new()
                 .add_filter(i18n::t("Drawings (DWG, DXF)"), &["dwg", "dxf", "dwt"])

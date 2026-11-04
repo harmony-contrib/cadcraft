@@ -10,12 +10,12 @@
 
 /// CADCraft as craft-update knows it, with its 128 px icon and accent colour: the update
 /// prompt shows both, and an AppImage's menu entry gets the icon.
-#[cfg(not(target_arch = "wasm32"))]
-pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
-    icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.cadcraft.png")),
-    accent: Some([0x3e, 0xa6, 0xe8]),
-    ..craft_update::suite::CADCRAFT
-};
+#[cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))]
+pub const UPDATE_APP: craft_update::app::App =
+    craft_update::app::App { icon_png: branding::UPSTREAM_ICON, accent: Some([0x3e, 0xa6, 0xe8]), ..craft_update::suite::CADCRAFT };
+
+mod branding;
+pub use branding::Branding;
 
 pub mod aliasdlg;
 pub mod animation;
@@ -62,7 +62,7 @@ pub mod quick;
 pub mod save_loss;
 pub mod shortcut_menus;
 pub mod theme;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))]
 pub mod updates_ui;
 pub mod viewcube;
 pub mod vpscale;
@@ -216,6 +216,8 @@ impl Default for UiState {
 /// Host services (file pickers, clipboard) injected by the app so this crate stays portable.
 #[derive(Default)]
 pub struct Services {
+    /// Optional identity of the embedding application; upstream credits remain available.
+    pub branding: Option<Branding>,
     pub pick_open: Option<Box<dyn Fn() -> Option<String>>>,
     pub pick_save: Option<Box<dyn Fn(&str) -> Option<String>>>,
     /// Pick a `.lsp` file for APPLOAD, starting in the given folder (empty for the default one).
@@ -319,11 +321,24 @@ pub struct CadApp {
     /// The Edit Block Definition dialog ([`bedit`]).
     pub bedit: bedit::State,
     /// The startup update check and its prompt (desktop; [`updates_ui`]).
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))]
     pub updates_rt: updates_ui::Runtime,
 }
 
 impl CadApp {
+    /// Name of this distribution, independent of drawing and command names.
+    pub fn display_name(&self) -> &'static str {
+        self.services.branding.map_or("CADCraft", |brand| brand.name)
+    }
+
+    /// Window title for embedding hosts.
+    pub fn window_title(&self) -> String {
+        match self.session.state() {
+            Ok(st) if !self.ui.start_tab => format!("{} — {}", st.title, self.display_name()),
+            _ => self.display_name().to_owned(),
+        }
+    }
+
     /// Construct `CadApp` from a session and services with default UI state, options, canvas and command line; no control channel, capture geometry or pending shots are installed.
     pub fn new(session: Session, services: Services) -> Self {
         CadApp {
@@ -376,7 +391,7 @@ impl CadApp {
             alias_dlg: None,
             hatch_dlg: None,
             bedit: bedit::State::default(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))]
             updates_rt: updates_ui::Runtime::default(),
         }
     }
@@ -702,7 +717,7 @@ impl CadApp {
         self.session.lisp_tick();
         // Time-based and idempotent by its own deadline; keeps autosave alive while hidden.
         self.autosave_tick(ctx);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))]
         updates_ui::tick(self, ctx);
         if !self.synthetic.is_empty() || self.synthetic_injected {
             request_paint_while_hidden(ctx);
@@ -888,6 +903,9 @@ impl CadApp {
         let t0 = now_ms();
         control::begin_frame(ui.ctx());
         let t = theme::Tokens::get();
+        if self.services.branding.is_some() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(self.window_title()));
+        }
         chrome::title_and_toolbar(self, ui);
         if self.ui.in_window_menu {
             menus::menu_bar(self, ui);
@@ -910,7 +928,7 @@ impl CadApp {
             }
         });
         self.opening.show(ui.ctx());
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))]
         updates_ui::show(self, ui.ctx());
         dialogs::show(self, ui.ctx());
         palettes::patterns::prompt_picker(self, ui.ctx());

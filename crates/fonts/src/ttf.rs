@@ -124,6 +124,8 @@ pub(crate) const MAX_SHAPED_POINTS: usize = 8_000_000;
 /// Fonts known to cover many scripts (CJK first), tried first for missing glyphs. Matched as
 /// substrings of the normalised file stem.
 const PREFERRED_FALLBACK: &[&str] = &[
+    #[cfg(target_env = "ohos")]
+    "harmonyossans",
     "notosanscjk",
     "sourcehansans",
     "notoserifcjk",
