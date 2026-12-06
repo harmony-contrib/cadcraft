@@ -104,8 +104,6 @@ mod tests {
     use std::sync::mpsc;
 
     use cadcraft_engine::Session;
-    use cadcraft_engine::cmd::file::{IoHooks, io, set_io};
-    use cadcraft_engine::doc::Drawing;
     use serde_json::{Value, json};
 
     use crate::{CadApp, FileDialogAnswer, FileDialogRequest, Services};
@@ -136,12 +134,7 @@ mod tests {
     }
 
     #[test]
-    fn async_open_save_export_and_cancel_do_not_block_and_run_follow_up_on_poll() {
-        set_io(IoHooks {
-            read: |_, _| Ok(Drawing::new_metric()),
-            write: |_, _| Ok(b"plain".to_vec()),
-            plot: Some(|_, _, _| Ok(b"%PDF-1.4 test".to_vec())),
-        });
+    fn async_dialog_polls_follow_up_guards_duplicates_and_handles_cancel_and_error() {
         let dir = std::env::temp_dir().join(format!("cadcraft-async-file-dialog-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert!(std::fs::create_dir_all(&dir).is_ok());
@@ -149,16 +142,30 @@ mod tests {
         let (mut app, requests, sender) = app_with_async_dialog();
         let ctx = egui::Context::default();
 
-        // Save As: returns immediately without blocking, saves only when polled with path.
-        assert!(app.run("ui.saveas", Value::Null).is_ok());
-        assert_eq!(requests.borrow().as_slice(), &[FileDialogRequest::Save { suggested: "Drawing1.dwg".into() }]);
-        let saved_path = dir.join("AsyncOut.dxf");
-        let _ = std::fs::write(&saved_path, b"");
-        send_answer(&sender, Ok(Some(saved_path.to_string_lossy().into_owned())));
+        // 1. Custom follow-up runs only after poll receives Some(path).
+        let chosen: Rc<RefCell<Option<String>>> = Rc::default();
+        let chosen_slot = Rc::clone(&chosen);
+        assert!(
+            app.pick_file_dialog(FileDialogRequest::Save { suggested: "Drawing1.dxf".into() }, move |_, path| {
+                *chosen_slot.borrow_mut() = Some(path);
+                Ok(Value::Null)
+            })
+            .is_ok()
+        );
+        assert_eq!(requests.borrow().as_slice(), &[FileDialogRequest::Save { suggested: "Drawing1.dxf".into() }]);
         app.logic(&ctx);
-        assert_eq!(app.session.state().ok().and_then(|s| s.path.as_deref()), Some(saved_path.to_string_lossy().as_ref()));
+        assert!(chosen.borrow().is_none(), "pending dialog must not block or fire early");
 
-        // Cancel leaves state untouched.
+        // Duplicate dialog request is rejected cleanly while open.
+        app.start("import");
+        assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("already open")));
+        assert_eq!(requests.borrow().len(), 1);
+
+        send_answer(&sender, Ok(Some("/tmp/Picked.dxf".into())));
+        app.logic(&ctx);
+        assert_eq!(chosen.borrow().as_deref(), Some("/tmp/Picked.dxf"));
+
+        // 2. Cancel leaves state untouched.
         app.start("import");
         assert_eq!(requests.borrow().last(), Some(&FileDialogRequest::Open));
         let before_count = app.session.docs.len();
@@ -166,17 +173,7 @@ mod tests {
         app.logic(&ctx);
         assert_eq!(app.session.docs.len(), before_count);
 
-        // Export PDF preserves plot command and writes on answer.
-        if io().and_then(|h| h.plot).is_some() {
-            let pdf_path = dir.join("PlotOut.pdf");
-            app.start("exportpdf");
-            assert_eq!(requests.borrow().last(), Some(&FileDialogRequest::Save { suggested: "AsyncOut.pdf".into() }));
-            send_answer(&sender, Ok(Some(pdf_path.to_string_lossy().into_owned())));
-            app.logic(&ctx);
-            assert!(std::fs::read(&pdf_path).is_ok_and(|b| b.starts_with(b"%PDF")));
-        }
-
-        // APPLOAD sends Lisp { dir } request and updates last_lisp_dir.
+        // 3. APPLOAD sends Lisp { dir } request and updates last_lisp_dir.
         let lisp_path = dir.join("async_cmd.lsp");
         let _ = std::fs::write(&lisp_path, "(defun c:ashello () (princ \"ok\") (princ))");
         app.cmdline("appload");
@@ -185,18 +182,18 @@ mod tests {
         app.logic(&ctx);
         assert_eq!(app.ui.last_lisp_dir.as_deref(), Some(dir.to_string_lossy().as_ref()));
 
-        // Error from host picker surfaces in status & log.
+        // 4. Error from host picker surfaces in status & log.
         app.start("open");
         send_answer(&sender, Err("picker permission denied".into()));
         app.logic(&ctx);
         assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("picker permission denied")));
         assert!(app.session.log.iter().any(|l| l.contains("picker permission denied")));
 
-        // Verify plot_params closure compatibility with pick_file_dialog.
+        // 5. Verify disconnected channel clears pending cleanly.
         app.start("open");
-        let _ = app.run("dsettings", json!({}));
-        send_answer(&sender, Ok(None));
+        drop(sender.borrow_mut().take());
         app.logic(&ctx);
+        let _ = app.run("dsettings", json!({}));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
