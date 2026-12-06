@@ -1,0 +1,4 @@
+# The final TSV column is the displayed label, including its padding.
+crates/ui-egui/src/i18n/*.tsv whitespace=-blank-at-eol,blank-at-eof,space-before-tab
+# Keep the line endings shipped with the vendored crate.
+vendor/wgpu-hal/src/vulkan/descriptor.rs whitespace=cr-at-eol,trailing-space,space-before-tab

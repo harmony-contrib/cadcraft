@@ -48,14 +48,20 @@ fn async_saveas_and_exportpdf_do_not_block_and_write_on_poll() {
 
     let (mut app, requests, sender) = app_with_async_dialog();
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
 
     // Save As starts asynchronously and writes only once polled with path.
     assert!(app.run("ui.saveas", Value::Null).is_ok());
     assert_eq!(requests.borrow().as_slice(), &[FileDialogRequest::Save { suggested: "Drawing1.dxf".into() }]);
+    let original = app.session.active;
+    let other = app.session.new_drawing(true);
+    assert_ne!(other, original);
     let saved_path = dir.join("AsyncOut.dxf");
     send_answer(&sender, Ok(Some(saved_path.to_string_lossy().into_owned())));
     app.logic(&ctx);
     assert_eq!(app.session.state().ok().and_then(|s| s.path.as_deref()), Some(saved_path.to_string_lossy().as_ref()));
+    assert_eq!(app.session.active, original);
+    assert!(app.session.docs.get(other).is_some_and(|s| s.path.is_none()));
     assert!(saved_path.exists());
 
     // Export PDF asks asynchronously, writes on poll, and preserves the active drawing path.

@@ -3,7 +3,7 @@
 use cadcraft_engine::Session;
 use cadcraft_ui_egui::{Branding, CadApp, Services};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 
 fn brand() -> Branding {
     static ICON: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
@@ -27,7 +27,7 @@ fn host_identity_reaches_home_title_and_about_without_hiding_credits() {
     assert_eq!(app.window_title(), "Dimrune");
 
     let shots = std::env::var_os("CADCRAFT_BRANDING_SHOTS").map(std::path::PathBuf::from);
-    let builder = Harness::builder().with_size(egui::vec2(1200.0, 800.0));
+    let builder = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1200.0, 800.0));
     let builder = if shots.is_some() { builder.wgpu() } else { builder };
     let mut h = builder.build_ui_state(
         |ui, app: &mut CadApp| {

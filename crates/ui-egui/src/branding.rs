@@ -9,9 +9,9 @@ pub struct Branding {
     pub attribution: &'static str,
 }
 
-#[cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos"), feature = "upstream-branding"))]
+#[cfg(all(feature = "upstream-branding", not(target_env = "ohos")))]
 pub(crate) const UPSTREAM_ICON: Option<&[u8]> = Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.cadcraft.png"));
-#[cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos"), not(feature = "upstream-branding")))]
+#[cfg(any(not(feature = "upstream-branding"), target_env = "ohos"))]
 pub(crate) const UPSTREAM_ICON: Option<&[u8]> = None;
 
 /// Substitute the host name after translation, preserving the surrounding wording.

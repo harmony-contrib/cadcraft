@@ -2,13 +2,9 @@
 //!
 //! When [`Services::file_dialog`](crate::Services::file_dialog) is set, pick actions start the
 //! dialog and run their follow-up closure once the receiver answers on a later frame. When it is
-//! absent, callers fall back to the synchronous `pick_*` hooks.
+//! absent, desktop hosts use [`Services::start_pick`] or the synchronous `pick_*` hooks.
 
-use std::sync::mpsc::{Receiver, TryRecvError};
-
-use serde_json::Value;
-
-use crate::{CadApp, Services};
+use crate::{Pick, Services};
 
 /// File dialog request sent to an asynchronous host (`Services::file_dialog`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,13 +18,6 @@ pub enum FileDialogRequest {
 /// (`None`), or an error message (`Err`).
 pub type FileDialogAnswer = Result<Option<String>, String>;
 
-pub(crate) type FollowUp = Box<dyn FnOnce(&mut CadApp, String) -> Result<Value, String>>;
-
-pub(crate) struct Pending {
-    rx: Receiver<FileDialogAnswer>,
-    on_pick: FollowUp,
-}
-
 impl Services {
     pub(crate) fn can_pick_open(&self) -> bool {
         self.file_dialog.is_some() || self.pick_open.is_some()
@@ -41,59 +30,30 @@ impl Services {
     pub(crate) fn can_pick_lisp(&self) -> bool {
         self.file_dialog.is_some() || self.pick_lisp.is_some()
     }
-}
 
-impl CadApp {
-    /// Start an asynchronous file dialog when `Services::file_dialog` is set, or run the matching
-    /// synchronous picker immediately.
-    pub(crate) fn pick_file_dialog(
-        &mut self,
-        request: FileDialogRequest,
-        on_pick: impl FnOnce(&mut CadApp, String) -> Result<Value, String> + 'static,
-    ) -> Result<Value, String> {
-        if let Some(dialog) = self.services.file_dialog.as_ref() {
-            if self.pending_file_dialog.is_some() {
-                let msg = "A file dialog is already open.".to_string();
-                self.session.echo(msg.clone());
-                self.set_status(msg);
-                return Ok(Value::Null);
+    /// Use the embedding receiver for the dialogs it supports, or the desktop callback.
+    pub(crate) fn start_dialog(&self, pick: &Pick) -> Option<std::sync::mpsc::Receiver<FileDialogAnswer>> {
+        if let Some(dialog) = &self.file_dialog {
+            let request = match pick {
+                Pick::Open => Some(FileDialogRequest::Open),
+                Pick::Save(name) => Some(FileDialogRequest::Save { suggested: name.clone() }),
+                Pick::Lisp(dir) => Some(FileDialogRequest::Lisp { dir: dir.clone() }),
+                Pick::Pgp(_) => None,
+            };
+            if let Some(request) = request {
+                return Some(dialog(request));
             }
-            let rx = dialog(request);
-            self.pending_file_dialog = Some(Pending { rx, on_pick: Box::new(on_pick) });
-            return Ok(Value::Null);
         }
-        let picked = match &request {
-            FileDialogRequest::Open => self.services.pick_open.as_ref().and_then(|f| f()),
-            FileDialogRequest::Save { suggested } => self.services.pick_save.as_ref().and_then(|f| f(suggested)),
-            FileDialogRequest::Lisp { dir } => self.services.pick_lisp.as_ref().and_then(|f| f(dir)),
-        };
-        if let Some(path) = picked {
-            return on_pick(self, path);
-        }
-        Ok(Value::Null)
-    }
 
-    /// Consume a finished host file dialog response if one is ready.
-    pub(crate) fn poll_file_dialog(&mut self) {
-        let Some(pending) = self.pending_file_dialog.take() else {
-            return;
-        };
-        match pending.rx.try_recv() {
-            Ok(Ok(Some(path))) => {
-                if let Err(err) = (pending.on_pick)(self, path) {
-                    self.session.echo(err.clone());
-                    self.set_status(err);
-                }
-            }
-            Ok(Ok(None)) | Err(TryRecvError::Disconnected) => {}
-            Ok(Err(error)) => {
-                self.session.echo(error.clone());
-                self.set_status(error);
-            }
-            Err(TryRecvError::Empty) => {
-                self.pending_file_dialog = Some(pending);
-            }
-        }
+        let start = self.start_pick.as_ref()?;
+        let (tx, answer) = std::sync::mpsc::channel();
+        start(
+            pick.clone(),
+            Box::new(move |path| {
+                let _ = tx.send(Ok(path));
+            }),
+        );
+        Some(answer)
     }
 }
 
@@ -104,7 +64,7 @@ mod tests {
     use std::sync::mpsc;
 
     use cadcraft_engine::Session;
-    use serde_json::{Value, json};
+    use serde_json::Value;
 
     use crate::{CadApp, FileDialogAnswer, FileDialogRequest, Services};
 
@@ -141,16 +101,17 @@ mod tests {
 
         let (mut app, requests, sender) = app_with_async_dialog();
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
 
         // 1. Custom follow-up runs only after poll receives Some(path).
         let chosen: Rc<RefCell<Option<String>>> = Rc::default();
         let chosen_slot = Rc::clone(&chosen);
         assert!(
-            app.pick_file_dialog(FileDialogRequest::Save { suggested: "Drawing1.dxf".into() }, move |_, path| {
+            app.pick_then(crate::Pick::Save("Drawing1.dxf".into()), move |_, path| {
                 *chosen_slot.borrow_mut() = Some(path);
                 Ok(Value::Null)
             })
-            .is_ok()
+            .is_some_and(|r| r.is_ok())
         );
         assert_eq!(requests.borrow().as_slice(), &[FileDialogRequest::Save { suggested: "Drawing1.dxf".into() }]);
         app.logic(&ctx);
@@ -193,7 +154,7 @@ mod tests {
         app.start("open");
         drop(sender.borrow_mut().take());
         app.logic(&ctx);
-        let _ = app.run("dsettings", json!({}));
+        assert!(app.pending_pick.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
