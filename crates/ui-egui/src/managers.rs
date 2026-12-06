@@ -121,6 +121,7 @@ fn linetype(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let library: Vec<String> = cadcraft_doc::library::standard_linetypes().into_iter().map(|l| l.name).filter(|n| d.linetype(n).is_none()).collect();
     let mut sel = temp::<String>(ctx, "ltmgr_sel").filter(|s| rows.iter().any(|r| r.0.eq_ignore_ascii_case(s))).unwrap_or_else(|| current.clone());
     let mut action = None;
+    let mut pick_linetype = false;
     egui::Window::new("Linetype Manager").open(open).default_size(vec2(520.0, 360.0)).resizable(true).show(ctx, |ui| {
         ui.horizontal(|ui| {
             craft_ui::ComboBox::from_id_salt("ltmgr_load").selected_text("Load...").width(110.0).show_ui(ui, |ui| {
@@ -135,12 +136,10 @@ fn linetype(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                     }
                 }
                 // The user's own .lin file (where the host has a file picker).
-                if let Some(pick) = app.services.pick_open.as_ref() {
+                if app.services.can_pick_open() {
                     ui.separator();
-                    if ui.selectable_label(false, "From File...").clicked()
-                        && let Some(path) = pick()
-                    {
-                        action = Some(("linetype", json!({ "load": "*", "file": path })));
+                    if ui.selectable_label(false, "From File...").clicked() {
+                        pick_linetype = true;
                     }
                 }
             });
@@ -187,6 +186,9 @@ fn linetype(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         });
     });
     set_temp(ctx, "ltmgr_sel", sel);
+    if pick_linetype {
+        let _ = app.pick_file_dialog(crate::FileDialogRequest::Open, |app, path| app.run("linetype", json!({ "load": "*", "file": path })));
+    }
     action
 }
 
@@ -1039,12 +1041,36 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     }
     if ok {
         let mut params = plot_params(&st, None);
-        if let Some(pick) = app.services.pick_save.as_ref() {
+        if app.services.can_pick_save() {
             let title = app.session.state().map(|s| s.title.clone()).unwrap_or_default();
             let stem = std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty());
             let suggested = format!("{}-{}.{ext}", stem.unwrap_or_else(|| "Drawing".into()), st.target);
+            let target = st.target.clone();
+            if app.services.file_dialog.is_some() {
+                let _ = app.pick_file_dialog(crate::FileDialogRequest::Save { suggested }, move |app, path| {
+                    if let Some(o) = params.as_object_mut() {
+                        o.insert("path".into(), json!(path));
+                    }
+                    match app.run("plot", params) {
+                        Ok(r) => {
+                            let msg = match r.get("path").and_then(Value::as_str) {
+                                Some(path) => format!("Plotted {target} to {path}"),
+                                None => format!("Plotted {target} ({} bytes of PDF; there is no file dialog here)", r["bytes"]),
+                            };
+                            app.session.echo(msg);
+                            app.ui.dialog = None;
+                            Ok(r)
+                        }
+                        Err(e) => {
+                            app.ui.dialog = Some("plot".into());
+                            Err(e)
+                        }
+                    }
+                });
+                return action;
+            }
             // Cancelling the file dialog keeps the Plot dialog open with its settings.
-            let Some(path) = pick(&suggested) else { return action };
+            let Some(path) = app.services.pick_save.as_ref().and_then(|f| f(&suggested)) else { return action };
             if let Some(o) = params.as_object_mut() {
                 o.insert("path".into(), json!(path));
             }
