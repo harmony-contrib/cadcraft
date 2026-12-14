@@ -307,13 +307,32 @@ fn options_key(app: &mut CadApp, step: isize) -> bool {
     app.cmd.options.is_some()
 }
 
+/// Enter a keyword picked from the options menu or clicked at the command line, with the same
+/// normalization as typed input: the buffer, composition and menu go, and a keyword the command
+/// refuses is echoed and shown in the status bar.
+pub fn pick_keyword(app: &mut CadApp, keyword: String) {
+    app.cmd.options = None;
+    app.cmd.clear_entry();
+    app.cmd.preedit.clear();
+    let mark = app.session.log_mark();
+    if let Err(e) = app.session.input(Input::Keyword(keyword)) {
+        let message = e.to_string();
+        app.session.echo(message.clone());
+        app.set_status(message);
+        return;
+    }
+    // A refused keyword is not an error the engine returns: it reports the reason on the command
+    // line and keeps prompting (`Session::feed`). Show that reason in the status bar too, so a
+    // click on a keyword never silently does nothing.
+    let refused = app.session.log_since(mark).last().cloned();
+    if let Some(message) = refused {
+        app.set_status(message);
+    }
+}
+
 /// Send a keyword picked from the options menu, as a click on it at the command line does.
 pub fn pick_option(app: &mut CadApp, keyword: String) {
-    app.cmd.options = None;
-    app.cmd.buffer.clear();
-    if let Err(e) = app.session.input(Input::Keyword(keyword)) {
-        app.session.echo(e.to_string());
-    }
+    pick_keyword(app, keyword);
 }
 
 /// Whether Backspace should erase the selection instead of editing the command line. The key
@@ -333,6 +352,11 @@ pub struct KeyPress {
     pub repeat: bool,
     /// No Option, Control or Command held (Shift doesn't matter).
     pub plain: bool,
+}
+
+/// Whether an IME commit is the soft keyboard's newline: a commit of only line-break characters.
+fn is_newline_commit(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| c == '\n' || c == '\r')
 }
 
 /// Let the operating system's IME compose into the command line while a prompt asks for text.
@@ -375,15 +399,20 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     let selection = app.session.selection();
     app.cmd.watch_selection(&selection);
     let mac = ctx.os() == egui::os::OperatingSystem::Mac;
-    let text_prompt = app.session.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number);
-    if text_prompt {
+    // Any prompt that takes typed input (a point, a number or text) gets the soft keyboard; only a
+    // prompt that takes none of them (a selection, or Enter alone) leaves the IME off.
+    let input_prompt = app.session.current_prompt().is_some_and(|p| p.accept.text || p.accept.point || p.accept.number);
+    if input_prompt {
         enable_ime(app, ctx);
     } else {
-        // No prompt is collecting text: a composition left over from one cannot belong here.
+        // No prompt is collecting typed input: a composition left over from one cannot belong here.
         app.cmd.preedit.clear();
         app.cmd.ime_on = false;
     }
     options_still_fit(app);
+    // A soft keyboard's newline arrives as an IME commit; some IMEs also send the paired Enter key.
+    // Submit once for the newline and skip that Enter below, so the value is not entered twice.
+    let newline_commit = events.iter().any(|ev| matches!(ev, egui::Event::Ime(egui::ImeEvent::Commit(text)) if is_newline_commit(text)));
     for ev in events {
         app.cmd.forget_stale_first(dyn_frame(app).is_some());
         let space_is_text = app.session.space_is_text(&app.cmd.buffer);
@@ -429,19 +458,22 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                 }
             }
             // IME composition: the pre-edit is shown but stays out of the buffer; the commit is
-            // the only text that is inserted. Enter/Return commits arrive separately as keys, so
-            // a newline commit is ignored (as egui's own text fields do) instead of submitting.
+            // the only text that is inserted. A newline commit is the soft keyboard's Enter: it
+            // submits the prompt once, and a paired Enter key is skipped below.
             egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => app.cmd.preedit = text,
             egui::Event::Ime(egui::ImeEvent::Commit(text)) => {
                 app.cmd.preedit.clear();
-                if text != "\n" && text != "\r" {
+                if is_newline_commit(&text) {
+                    submit(app);
+                } else {
                     let f = dyn_frame(app);
                     app.cmd.type_text(&text, f);
                 }
             }
             egui::Event::Ime(_) => {}
             egui::Event::Key { key, pressed: true, repeat, modifiers, .. } => match key {
-                Key::Enter => submit(app),
+                Key::Enter if !newline_commit => submit(app),
+                Key::Enter => {}
                 Key::Escape => escape(app),
                 Key::Backspace => {
                     let press = KeyPress { repeat, plain: !(modifiers.alt || modifiers.ctrl || modifiers.command) };
@@ -635,7 +667,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
                     p.galley(pos2(x, bar.center().y - g.size().y / 2.0), g, t.cmd_keyword);
                     x += gw;
                     if resp.clicked() {
-                        let _ = app.session.input(Input::Keyword(k.clone()));
+                        pick_keyword(app, k.clone());
                     }
                     if i + 1 < kws.len() {
                         let g = p.layout_no_wrap("/".into(), font.clone(), t.text);
@@ -963,6 +995,55 @@ mod tests {
         // No text asked for: the next frame lets the IME go, so it can't swallow ASCII typing.
         let out = frame(&mut app, &ctx, Vec::new());
         assert!(out.platform_output.ime.is_none());
+    }
+
+    #[test]
+    fn cmdline_newline_commit_submits() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+
+        // A number prompt takes the soft keyboard too, not only a free-text prompt.
+        let mut number = CadApp::new(Session::new(), crate::Services::default());
+        number.start("polygon");
+        let out = frame(&mut number, &ctx, Vec::new());
+        assert!(number.session.current_prompt().is_some_and(|p| p.accept.number));
+        assert!(out.platform_output.ime.is_some(), "a number prompt must enable the IME");
+
+        // The soft keyboard's newline commits the prompt as Enter does, exactly once: a paired
+        // Enter key in the same frame does not enter a second point.
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.start("line");
+        app.cmd.buffer = "10,0".into();
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                Event::Ime(egui::ImeEvent::Commit("\n".into())),
+                Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+            ],
+        );
+        assert!(app.session.running.is_some(), "the paired Enter must not act after the newline submitted");
+        assert_eq!(app.session.current_prompt().map(|p| p.message.clone()).as_deref(), Some("Specify next point"));
+    }
+
+    #[test]
+    fn keyword_click_clears_buffer_and_reports_error() {
+        use cadcraft_engine::geom::Vec2;
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.start("line");
+        app.session.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
+        assert_eq!(app.session.current_prompt().map(|p| p.message.clone()).as_deref(), Some("Specify next point"));
+        app.cmd.buffer = "30".into();
+        app.cmd.preedit = "san".into();
+
+        // A keyword the command refuses: the buffer and composition clear, and the reason shows in
+        // the history and the status bar, so the click never silently does nothing.
+        pick_keyword(&mut app, "Bogus".into());
+        assert!(app.cmd.buffer.is_empty());
+        assert!(app.cmd.preedit.is_empty());
+        let status = app.status.as_ref().map(|(text, _)| text.clone()).unwrap_or_default();
+        assert!(status.contains("keyword"), "the refused keyword shows in the status bar: {status:?}");
+        assert!(app.session.log.iter().any(|line| line.contains("keyword")), "the refused keyword is echoed: {:?}", app.session.log);
     }
 
     #[test]
