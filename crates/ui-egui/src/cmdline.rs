@@ -415,7 +415,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     // Any prompt that takes typed input (a point, a number or text) gets the soft keyboard; a
     // prompt that only selects objects or accepts Enter leaves the IME off, so the soft keyboard
     // cannot cover the drawing while the user picks.
-    let input_prompt = app.session.current_prompt().is_some_and(|p| p.accept.text || p.accept.number || (p.accept.point && !p.accept.select));
+    let input_prompt = app.session.current_prompt().is_some_and(|p| p.accept.text || p.accept.number || (p.accept.point && !p.picks_objects()));
     if input_prompt {
         enable_ime(app, ctx);
     } else {
@@ -429,7 +429,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     // so the value is not entered twice.
     let this_frame = ctx.cumulative_frame_nr();
     let newline_commit = events.iter().any(|ev| matches!(ev, egui::Event::Ime(egui::ImeEvent::Commit(text)) if is_newline_commit(text)));
-    let mut swallow_enter = newline_commit || app.cmd.ime_newline_frame.take().is_some_and(|frame| this_frame <= frame.saturating_add(1));
+    let mut swallow_enter = newline_commit || app.cmd.ime_newline_frame.is_some_and(|frame| this_frame == frame.saturating_add(1));
     for ev in events {
         app.cmd.forget_stale_first(dyn_frame(app).is_some());
         let space_is_text = app.session.space_is_text(&app.cmd.buffer);
@@ -1071,6 +1071,34 @@ mod tests {
         let status = app.status.as_ref().map(|(text, _)| text.clone()).unwrap_or_default();
         assert!(status.contains("keyword"), "the refused keyword shows in the status bar: {status:?}");
         assert!(app.session.log.iter().any(|line| line.contains("keyword")), "the refused keyword is echoed: {:?}", app.session.log);
+    }
+
+    #[test]
+    fn newline_with_the_options_menu_open_takes_the_keyword_once() {
+        use cadcraft_engine::geom::Vec2;
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.session.settings.dynmode = true;
+        app.session.settings.dynprompt = true;
+        app.start("line");
+        app.session.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
+        // The next-point prompt offers Undo; open its menu as the Down Arrow key does.
+        app.cmd.options = crate::dyninput::OptionsMenu::open(&["Undo".into()]);
+        assert!(app.cmd.options.is_some());
+
+        // The newline takes the highlighted keyword once; the paired Enter must not take it again,
+        // which would undo twice and end LINE.
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                Event::Ime(egui::ImeEvent::Commit("\n".into())),
+                Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+            ],
+        );
+        assert!(app.session.running.is_some(), "the paired Enter must not take the keyword again");
+        assert_eq!(app.session.current_prompt().map(|p| p.message.clone()).as_deref(), Some("Specify first point"));
     }
 
     #[test]
