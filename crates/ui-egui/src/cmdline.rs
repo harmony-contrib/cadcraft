@@ -313,6 +313,10 @@ fn options_key(app: &mut CadApp, step: isize) -> bool {
 /// Enter a keyword picked from the options menu or clicked at the command line, with the same
 /// normalization as typed input: the buffer, composition and menu go, and a keyword the command
 /// refuses is echoed and shown in the status bar.
+///
+/// The keyword button, the options menu and typed input all reach the command through this same
+/// commit and echo path (typed input through [`submit`]), so a maintenance change here covers all
+/// three entries.
 fn pick_keyword(app: &mut CadApp, keyword: String) {
     app.cmd.options = None;
     app.cmd.clear_entry();
@@ -333,7 +337,8 @@ fn pick_keyword(app: &mut CadApp, keyword: String) {
     }
 }
 
-/// Send a keyword picked from the options menu, as a click on it at the command line does.
+/// Send a keyword picked from the options menu, as a click on it at the command line does: both go
+/// through [`pick_keyword`]'s one commit and echo path.
 pub fn pick_option(app: &mut CadApp, keyword: String) {
     pick_keyword(app, keyword);
 }
@@ -412,10 +417,13 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     let selection = app.session.selection();
     app.cmd.watch_selection(&selection);
     let mac = ctx.os() == egui::os::OperatingSystem::Mac;
-    // Any prompt that takes typed input (a point, a number or text) gets the soft keyboard; a
-    // prompt that only selects objects or accepts Enter leaves the IME off, so the soft keyboard
-    // cannot cover the drawing while the user picks.
-    let input_prompt = app.session.current_prompt().is_some_and(|p| p.accept.text || p.accept.number || (p.accept.point && !p.picks_objects()));
+    // Any prompt that takes typed input gets the soft keyboard: free text, a number, a point that
+    // does not pick objects, or a keyword-only prompt (the keyword is typed). A prompt that only
+    // selects objects or accepts Enter leaves the IME off, so the soft keyboard cannot cover the
+    // drawing while the user picks.
+    let input_prompt = app.session.current_prompt().is_some_and(|p| {
+        p.accept.text || p.accept.number || (p.accept.point && !p.picks_objects()) || (!p.keywords.is_empty() && !p.picks_objects())
+    });
     if input_prompt {
         enable_ime(app, ctx);
     } else {
@@ -427,6 +435,11 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     // A soft keyboard's newline arrives as an IME commit; some IMEs also send the paired Enter key,
     // which may land in the same frame or the next. Act on the newline once and swallow that Enter,
     // so the value is not entered twice.
+    //
+    // The window is one frame wide: `ime_newline_frame` marks the frame the commit landed in, so a
+    // paired Enter is swallowed there (same-frame events) or in the very next frame. An Enter that
+    // arrives later is a real one and acts; a soft keyboard that delayed its Enter longer would
+    // need pairing by probe rather than by frame, which we have not seen.
     let this_frame = ctx.cumulative_frame_nr();
     let newline_commit = events.iter().any(|ev| matches!(ev, egui::Event::Ime(egui::ImeEvent::Commit(text)) if is_newline_commit(text)));
     let mut swallow_enter = newline_commit || app.cmd.ime_newline_frame.is_some_and(|frame| this_frame == frame.saturating_add(1));
@@ -1036,6 +1049,17 @@ mod tests {
         frame(&mut lone, &ctx, vec![Event::Ime(egui::ImeEvent::Commit("\n".into()))]);
         assert_eq!(lone.session.current_prompt().map(|p| p.message.clone()).as_deref(), Some("Specify next point"), "the newline submits on its own");
 
+        // A paired Enter that lands one frame later is swallowed too: at the next point an Enter
+        // ends LINE, so the command would no longer be running. The window is the commit's frame
+        // and the one after it.
+        frame(
+            &mut lone,
+            &ctx,
+            vec![Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        );
+        assert!(lone.session.running.is_some(), "a paired Enter that lands a frame late must not act after the newline submitted");
+        assert_eq!(lone.session.current_prompt().map(|p| p.message.clone()).as_deref(), Some("Specify next point"));
+
         // A paired Enter key in the same frame does not enter a second time: at the next point an
         // Enter ends LINE, so the command would no longer be running.
         let mut app = CadApp::new(Session::new(), crate::Services::default());
@@ -1051,6 +1075,22 @@ mod tests {
         );
         assert!(app.session.running.is_some(), "the paired Enter must not act after the newline submitted");
         assert_eq!(app.session.current_prompt().map(|p| p.message.clone()).as_deref(), Some("Specify next point"));
+    }
+
+    #[test]
+    fn a_keyword_only_prompt_enables_the_ime() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+
+        // AUDIT asks Yes/No with no number, text or point: typing a keyword is still input, so
+        // the soft keyboard must be available.
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.start("audit");
+        let prompt = app.session.current_prompt().expect("AUDIT prompts");
+        assert!(!prompt.accept.text && !prompt.accept.number && !prompt.accept.point, "a keyword-only prompt");
+        assert!(!prompt.keywords.is_empty() && !prompt.picks_objects(), "keywords, nothing to pick");
+        let out = frame(&mut app, &ctx, Vec::new());
+        assert!(out.platform_output.ime.is_some(), "a keyword-only prompt must enable the IME");
     }
 
     #[test]
