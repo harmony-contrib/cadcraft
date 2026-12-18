@@ -1350,10 +1350,7 @@ impl CadApp {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(self.window_title()));
         }
         self.follow_title_bar(ui.ctx());
-        chrome::title_and_toolbar(self, ui);
-        if self.ui.in_window_menu {
-            menus::menu_bar(self, ui);
-        }
+        let _ = self.draw_top_bars(ui, cfg!(target_env = "ohos"));
         if self.ui.show_status_bar {
             chrome::status_bar(self, ui);
         }
@@ -1387,6 +1384,42 @@ impl CadApp {
         // Last, so the edges' resize cursors win over the drawing area's.
         window_edges::show(ui.ctx());
         self.frame_ms = now_ms() - t0;
+    }
+
+    /// Draw the top menu and icon toolbar in platform order: on HarmonyOS (where the OS draws the
+    /// native title bar above the window), place the text menu bar directly beneath the OS title
+    /// bar above the icon toolbar.
+    fn draw_top_bars(&mut self, ui: &mut egui::Ui, menu_above_toolbar: bool) -> (Option<(f32, f32)>, Option<(f32, f32)>) {
+        let mut menu_band = None;
+        let mut toolbar_band = None;
+        if menu_above_toolbar {
+            if self.ui.in_window_menu {
+                let y0 = ui.available_rect_before_wrap().top();
+                menus::menu_bar(self, ui);
+                let y1 = ui.available_rect_before_wrap().top();
+                menu_band = Some((y0, y1));
+            }
+            let y0 = ui.available_rect_before_wrap().top();
+            chrome::title_and_toolbar(self, ui);
+            let y1 = ui.available_rect_before_wrap().top();
+            if y1 > y0 {
+                toolbar_band = Some((y0, y1));
+            }
+        } else {
+            let y0 = ui.available_rect_before_wrap().top();
+            chrome::title_and_toolbar(self, ui);
+            let y1 = ui.available_rect_before_wrap().top();
+            if y1 > y0 {
+                toolbar_band = Some((y0, y1));
+            }
+            if self.ui.in_window_menu {
+                let y0 = ui.available_rect_before_wrap().top();
+                menus::menu_bar(self, ui);
+                let y1 = ui.available_rect_before_wrap().top();
+                menu_band = Some((y0, y1));
+            }
+        }
+        (menu_band, toolbar_band)
     }
 
     /// Drain each queued control request at most once (timed-out requests are skipped), dispatch it to `control::handle` or `capture::admit`, note the resulting capture identity and request a repaint.
@@ -1954,5 +1987,25 @@ mod tests {
         assert_eq!(a.ui.shortcuts.get("line").map(String::as_str), Some("Ctrl+Shift+L"), "the reset lost a user shortcut");
         assert_eq!(a.ui.last_lisp_dir.as_deref(), Some("lisp-folder"));
         assert_eq!(a.ui.last_pgp_dir.as_deref(), Some("pgp-folder"));
+    }
+
+    #[test]
+    fn ohos_places_menu_bar_above_toolbar_without_in_window_title_padding() {
+        assert_eq!(chrome::title_bar_height(true, false, false, true), 0.0);
+        assert_eq!(chrome::title_bar_height(true, true, false, true), 0.0);
+
+        let mut a = app();
+        a.ui.in_window_menu = true;
+        a.ui.show_toolbar = true;
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut bands = (None, None);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            bands = a.draw_top_bars(ui, true);
+        });
+        output.textures_delta.clear();
+        let (menu, toolbar) = (bands.0.expect("cc_menubar band"), bands.1.expect("cc_title_toolbar band"));
+        assert!(menu.0 < toolbar.0, "menu bar ({menu:?}) must sit above toolbar ({toolbar:?}) on OHOS");
+        assert!((toolbar.1 - toolbar.0 - 34.0).abs() < 1.0, "toolbar height must not include titlebar padding: {toolbar:?}");
     }
 }

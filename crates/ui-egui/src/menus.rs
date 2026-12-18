@@ -850,7 +850,8 @@ pub fn menu_bar(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = crate::theme::Tokens::get();
     let tree = tree(app);
     let mut clicked = None;
-    egui::Panel::top("cc_menubar").exact_size(22.0).frame(egui::Frame::NONE.fill(t.chrome_dark).inner_margin(egui::Margin::symmetric(6, 0))).show(
+    let bar_h = if cfg!(target_env = "ohos") { 24.0 } else { 22.0 };
+    egui::Panel::top("cc_menubar").exact_size(bar_h).frame(egui::Frame::NONE.fill(t.chrome_dark).inner_margin(egui::Margin::symmetric(6, 0))).show(
         ui,
         |ui| {
             egui::MenuBar::new().ui(ui, |ui| {

@@ -50,20 +50,34 @@ const INTEGRATED_TITLE_BAR: f32 = 38.0;
 /// The width of the toolbar's More button.
 const MORE_WIDTH: f32 = 30.0;
 
+/// Height of the in-window title row: zero on HarmonyOS (which draws the native OS titlebar
+/// above the window) and whenever the app does not draw an integrated titlebar.
+pub(crate) fn title_bar_height(integrated_titlebar: bool, mac: bool, fullscreen: bool, ohos: bool) -> f32 {
+    if ohos || !integrated_titlebar {
+        return 0.0;
+    }
+    if mac {
+        MAC_TITLE_BAR
+    } else if fullscreen {
+        0.0
+    } else {
+        INTEGRATED_TITLE_BAR
+    }
+}
+
 /// Title row (with the integrated macOS title bar, or the framework's title bar with the window buttons where the
 /// desktop leaves the frame to the app) and the Tool Bar.
 pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     let mac = ui.ctx().os().is_mac();
+    let ohos = cfg!(target_env = "ohos");
     // In full screen the framework's bar shows no window buttons, so the row goes too; the macOS row is unchanged.
     let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
-    let title_h = match (app.integrated_titlebar && !cfg!(target_env = "ohos"), mac) {
-        (false, _) => 0.0,
-        (true, true) => MAC_TITLE_BAR,
-        (true, false) if fullscreen => 0.0,
-        (true, false) => INTEGRATED_TITLE_BAR,
-    };
+    let title_h = title_bar_height(app.integrated_titlebar, mac, fullscreen, ohos);
     let tb_h = if app.ui.show_toolbar { 34.0 } else { 0.0 };
+    if title_h + tb_h <= 0.0 {
+        return;
+    }
     egui::Panel::top("cc_title_toolbar").exact_size(title_h + tb_h).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
         let r = ui.max_rect();
         if title_h > 0.0 {
@@ -84,7 +98,7 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
         }
         if tb_h > 0.0 {
             let row = Rect::from_min_size(pos2(r.left(), r.top() + title_h), vec2(r.width(), tb_h));
-            let mut x = r.left() + if app.integrated_titlebar && mac { 120.0 } else { 12.0 };
+            let mut x = r.left() + if app.integrated_titlebar && mac && !ohos { 120.0 } else { 12.0 };
             let size = 26.0;
             let mut clicked = None;
             let widths: Vec<_> = TOOLBAR.iter().map(|group| group.len() as f32 * (size + 6.0) - 6.0).collect();
