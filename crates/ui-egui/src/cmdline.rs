@@ -402,6 +402,36 @@ fn enable_ime(app: &mut CadApp, ctx: &egui::Context) {
     });
 }
 
+/// Full-width punctuation a Chinese IME commits (`，。；：（）＜＞＠＊＃＋－／＝`) in place of the
+/// ASCII keys. A prompt that collects free text keeps it (the text is content); a prompt that
+/// takes a point, number or keyword parses the entry as command syntax, so map it back — a
+/// hardware comma typed with the IME on would otherwise turn `30,20` into `30，20` and be
+/// rejected (device: HarmonyOS IME at the LINE point prompt, #33).
+fn command_syntax_text(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '，' | '、' => ',',
+            '。' | '．' => '.',
+            '；' => ';',
+            '：' => ':',
+            '（' => '(',
+            '）' => ')',
+            '［' => '[',
+            '］' => ']',
+            '＜' => '<',
+            '＞' => '>',
+            '＠' => '@',
+            '＊' => '*',
+            '＃' => '#',
+            '＋' => '+',
+            '－' | '−' => '-',
+            '／' => '/',
+            '＝' => '=',
+            other => other,
+        })
+        .collect()
+}
+
 /// Handle keyboard input destined for the command line (with nothing or the drawing focused).
 pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     if crate::framework::widget_has_keyboard(ctx) {
@@ -485,6 +515,8 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                     submit(app);
                 } else {
                     app.cmd.preedit.clear();
+                    let takes_text = app.session.current_prompt().is_some_and(|p| p.accept.text);
+                    let t = if takes_text { t } else { command_syntax_text(&t) };
                     let f = dyn_frame(app);
                     app.cmd.type_text(&t, f);
                 }
@@ -499,6 +531,10 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                     app.cmd.ime_newline_frame = Some(this_frame);
                     press_enter(app);
                 } else {
+                    // A prompt collecting free text keeps the IME's punctuation; every other
+                    // prompt parses the entry as command syntax (see `command_syntax_text`).
+                    let takes_text = app.session.current_prompt().is_some_and(|p| p.accept.text);
+                    let text = if takes_text { text } else { command_syntax_text(&text) };
                     let f = dyn_frame(app);
                     app.cmd.type_text(&text, f);
                 }
@@ -1111,6 +1147,38 @@ mod tests {
         let status = app.status.as_ref().map(|(text, _)| text.clone()).unwrap_or_default();
         assert!(status.contains("keyword"), "the refused keyword shows in the status bar: {status:?}");
         assert!(app.session.log.iter().any(|line| line.contains("keyword")), "the refused keyword is echoed: {:?}", app.session.log);
+    }
+
+    #[test]
+    fn ime_punctuation_is_read_as_command_syntax_but_kept_in_free_text() {
+        use cadcraft_engine::geom::Vec2;
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+
+        // A point prompt parses its entry as command syntax: the full-width comma the IME commits
+        // must reach the buffer as the ASCII one, or `30，20` is refused (device #33).
+        let mut line = CadApp::new(Session::new(), crate::Services::default());
+        line.start("line");
+        frame(&mut line, &ctx, vec![Event::Ime(egui::ImeEvent::Commit("30，20".into()))]);
+        assert_eq!(line.cmd.buffer, "30,20");
+        frame(&mut line, &ctx, vec![Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]);
+        assert_eq!(line.session.current_prompt().map(|p| p.message.clone()).as_deref(), Some("Specify next point"));
+        assert!(line.cmd.buffer.is_empty(), "the point was taken: {:?}", line.cmd.buffer);
+
+        // The same entry typed as a text event is mapped too (a soft keyboard can commit that way).
+        let mut typed = CadApp::new(Session::new(), crate::Services::default());
+        typed.start("line");
+        frame(&mut typed, &ctx, vec![Event::Text("30，20".into())]);
+        assert_eq!(typed.cmd.buffer, "30,20");
+
+        // TEXT's free-text prompt keeps the punctuation: it is content, not syntax.
+        let mut text = CadApp::new(Session::new(), crate::Services::default());
+        text.start("text");
+        text.session.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
+        text.session.input(Input::Text("2.5".into())).unwrap();
+        text.session.input(Input::Enter).unwrap();
+        frame(&mut text, &ctx, vec![Event::Ime(egui::ImeEvent::Commit("中文，好".into()))]);
+        assert_eq!(text.cmd.buffer, "中文，好");
     }
 
     #[test]
