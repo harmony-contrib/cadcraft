@@ -105,6 +105,14 @@ fn command_overrides() -> Arc<Overrides> {
         .clone()
 }
 
+/// One `AppSizes` for every frame's root. `RootEnv::new()` allocates a fresh `Arc` each call, and craft-ui's token
+/// cache keys on that `Arc`'s identity (`Arc::ptr_eq`), so a fresh one each frame missed it every frame and re-resolved
+/// the theme (OKLCH gamut mapping) twice per frame.
+fn root_sizes() -> Arc<craft_theme::AppSizes> {
+    static SIZES: OnceLock<Arc<craft_theme::AppSizes>> = OnceLock::new();
+    Arc::clone(SIZES.get_or_init(|| Arc::new(craft_theme::AppSizes::default())))
+}
+
 impl CadApp {
     /// The framework's part of `App::raw_input_hook`, once per frame before the first pass: takes what the runtime
     /// gathered since the last frame and gives the coming passes the root values (theme mode, interface scale).
@@ -147,7 +155,8 @@ impl CadApp {
             egui::Theme::Light => craft_theme::Mode::Light,
             egui::Theme::Dark => craft_theme::Mode::Dark,
         };
-        let root = RootEnv::new().mode(mode).scale(Scale::new(self.options.interface_scale));
+        let mut root = RootEnv::new().mode(mode).scale(Scale::new(self.options.interface_scale));
+        root.sizes = root_sizes();
         let app_modal = crate::docking::native_input_blocked(self, ctx).then_some(ViewportId::ROOT);
         FrameInput::new(root).commands(CommandInput::new().overrides(command_overrides())).host(Arc::clone(&self.framework_host)).app_modal(app_modal)
     }

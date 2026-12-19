@@ -95,13 +95,22 @@ mod native {
             if let Some(h) = ["COMPUTERNAME", "HOSTNAME"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty())) {
                 return h;
             }
-            std::process::Command::new("hostname")
-                .stdin(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .output()
-                .ok()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().chars().take(255).collect())
-                .unwrap_or_default()
+            // An OpenHarmony app is sandboxed with no `hostname` to run: spawning a process there only costs time (or
+            // is refused), so the holder goes without a computer name, as when the lookup fails elsewhere.
+            #[cfg(target_env = "ohos")]
+            {
+                String::new()
+            }
+            #[cfg(not(target_env = "ohos"))]
+            {
+                std::process::Command::new("hostname")
+                    .stdin(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .output()
+                    .ok()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().chars().take(255).collect())
+                    .unwrap_or_default()
+            }
         })
         .clone()
     }

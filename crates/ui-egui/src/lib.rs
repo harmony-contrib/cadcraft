@@ -375,6 +375,8 @@ pub struct CadApp {
     pub framework_dialogs: craft_ui::dialog::DialogHost,
     /// One synthetic batch has been put into `RawInput` and is waiting for a real `App::ui` call.
     pub(crate) synthetic_injected: bool,
+    /// The window title last sent to the viewport, so it is sent again only when it changes.
+    last_title: Option<String>,
     /// The agent folders in force while input an agent queued (`ui.click`, `ui.key`, `ui.text`…)
     /// waits for the frames that handle it, or a LISP routine it started runs on in later slices,
     /// so what they do is held to them as the request itself was ([`CadApp::guarded_ui`]).
@@ -499,6 +501,7 @@ impl CadApp {
             framework_host,
             framework_dialogs: craft_ui::dialog::DialogHost::default(),
             synthetic_injected: false,
+            last_title: None,
             agent_input_roots: None,
             ui_frames: 0,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1347,7 +1350,11 @@ impl CadApp {
         control::begin_frame(ui.ctx());
         let t = theme::Tokens::get();
         if self.services.branding.is_some() {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(self.window_title()));
+            let title = self.window_title();
+            if self.last_title.as_deref() != Some(title.as_str()) {
+                self.last_title = Some(title.clone());
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title));
+            }
         }
         self.follow_title_bar(ui.ctx());
         let _ = self.draw_top_bars(ui, cfg!(target_env = "ohos"));

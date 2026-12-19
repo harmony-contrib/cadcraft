@@ -734,7 +734,19 @@ pub enum Entry {
 
 /// The full menu tree from the command registry plus UI commands, in registration order.
 pub fn tree(app: &CadApp) -> Vec<(String, Vec<Entry>)> {
-    let mut out: Vec<(String, Vec<Entry>)> = MENUS.iter().map(|m| (m.to_string(), Vec::new())).collect();
+    build(app, None)
+}
+
+/// The entries of the one top-level menu `menu` (one of [`MENUS`]), as [`tree`] has them. The menu bar builds only
+/// the menu that is open, rather than the whole tree every frame.
+pub fn menu_entries(app: &CadApp, menu: &str) -> Vec<Entry> {
+    build(app, Some(menu)).into_iter().find(|(m, _)| m == menu).map(|(_, entries)| entries).unwrap_or_default()
+}
+
+/// The menu tree, or with `only` just that top-level menu of it (the others left empty).
+fn build(app: &CadApp, only: Option<&str>) -> Vec<(String, Vec<Entry>)> {
+    let wanted = |top: &str| only.is_none_or(|only| only == top);
+    let mut out: Vec<(String, Vec<Entry>)> = MENUS.iter().filter(|m| wanted(m)).map(|m| (m.to_string(), Vec::new())).collect();
     let user = &app.ui.shortcuts;
     let mut add = |path: &[&str], label: &str, id: &str, shortcut: Option<&str>, enabled: bool| {
         let Some((top, rest)) = path.split_first() else { return };
@@ -771,12 +783,12 @@ pub fn tree(app: &CadApp) -> Vec<(String, Vec<Entry>)> {
         }
     };
     for c in cadcraft_engine::command_specs() {
-        if !c.menu.is_empty() {
+        if c.menu.first().is_some_and(|top| wanted(top)) {
             add(c.menu, c.label, c.id, c.shortcut, crate::clipboard::offered(&app.session, c));
         }
     }
     for (id, label, menu, sc) in UI_COMMANDS {
-        if !menu.is_empty() {
+        if menu.first().is_some_and(|top| wanted(top)) {
             // The UCS icon is a setting of the drawing: off the menu's reach when none is open.
             let enabled = !id.starts_with("ui.toggle.ucsicon") || app.session.doc().is_ok();
             add(menu, label, id, *sc, enabled);
@@ -848,7 +860,6 @@ pub(crate) fn entry_ui(ui: &mut egui::Ui, e: &Entry, clicked: &mut Option<String
 
 pub fn menu_bar(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = crate::theme::Tokens::get();
-    let tree = tree(app);
     let mut clicked = None;
     let bar_h = if cfg!(target_env = "ohos") { 24.0 } else { 22.0 };
     egui::Panel::top("cc_menubar").exact_size(bar_h).frame(egui::Frame::NONE.fill(t.chrome_dark).inner_margin(egui::Margin::symmetric(6, 0))).show(
@@ -856,10 +867,12 @@ pub fn menu_bar(app: &mut CadApp, ui: &mut egui::Ui) {
         |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 // Titles first, so a hovered title can take over before any menu is drawn.
-                let titles: Vec<egui::Response> = tree.iter().map(|(name, _)| ui.add(egui::Button::new(crate::i18n::menu(name)))).collect();
+                // The titles are the fixed top-level menus: the entries of a menu are built only while it is open.
+                let titles: Vec<egui::Response> = MENUS.iter().map(|name| ui.add(egui::Button::new(crate::i18n::menu(name)))).collect();
                 switch_on_hover(ui.ctx(), &titles);
-                for ((menu, entries), title) in tree.iter().zip(&titles) {
+                for (&menu, title) in MENUS.iter().zip(&titles) {
                     egui::Popup::menu(title).show(|ui| {
+                        let entries = menu_entries(app, menu);
                         if menu == "File" && app.file_providers.enabled() {
                             let resource = ui.menu_button("Open Recent — file provider", |ui| app.file_providers.recent_ui(ui)).inner.flatten();
                             if let Some(resource) = resource
@@ -868,7 +881,7 @@ pub fn menu_bar(app: &mut CadApp, ui: &mut egui::Ui) {
                                 ui.close();
                             }
                         }
-                        for e in entries {
+                        for e in &entries {
                             entry_ui(ui, e, &mut clicked);
                         }
                     });
