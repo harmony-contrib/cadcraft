@@ -4,13 +4,13 @@ mod prompts;
 mod state_prompts;
 
 use cadcraft_color::Color;
-use cadcraft_doc::{EntityKind, Layer, Lineweight};
+use cadcraft_doc::{EntityKind, Handle, Layer, Lineweight};
 use serde_json::{Value, json};
 
 use super::machines::SelectRun;
 use super::{CommandSpec, bad, bool_or, ok, str_param, targets};
 
-use crate::{Result, Session};
+use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -27,13 +27,22 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["clayer"])
             .params("{name}"),
         CommandSpec::new("layer.delete", "Delete Layer", run_delete).params("{name}"),
-        CommandSpec::new("laymcur", "Make Object's Layer Current", run_laymcur).params("{handles?}"),
-        CommandSpec::new("laymch", "Layer Match", run_laymch).menu(&["Format", "Layer Tools", "Layer Match"]).params("{handles?, layer}"),
+        CommandSpec::new("laymcur", "Make Object's Layer Current", run_laymcur)
+            .menu(&["Format", "Layer Tools", "Make Current"])
+            .params("{handles?}")
+            .interactive(|_| Ok(Box::new(SelectRun::single("laymcur", "LAYMCUR", "Select an object to make its layer current")))),
+        CommandSpec::new("laymch", "Layer Match", run_laymch)
+            .menu(&["Format", "Layer Tools", "Layer Match"])
+            .params("{handles?, layer}")
+            .interactive(|_| Ok(Box::new(LayerMatchM::new()))),
         CommandSpec::new("laycur", "Change to Current Layer", run_laycur)
             .menu(&["Format", "Layer Tools", "Change to Current Layer"])
             .params("{handles?}")
             .interactive(|_| Ok(Box::new(SelectRun::new("laycur", "LAYCUR")))),
-        CommandSpec::new("layiso", "Isolate Layer", run_layiso).menu(&["Format", "Layer Tools", "Isolate Layer"]).params("{handles?}"),
+        CommandSpec::new("layiso", "Isolate Layer", run_layiso)
+            .menu(&["Format", "Layer Tools", "Isolate Layer"])
+            .params("{handles?}")
+            .interactive(|_| Ok(Box::new(SelectRun::new("layiso", "LAYISO")))),
         CommandSpec::new("layuniso", "Unisolate Layer", run_layuniso).menu(&["Format", "Layer Tools", "Unisolate Layer"]),
         CommandSpec::new("layfrz", "Freeze Layer", |s, p| set_obj_layers(s, p, |l| l.frozen = true))
             .menu(&["Format", "Layer Tools", "Freeze Layer"])
@@ -325,6 +334,73 @@ fn obj_layers(s: &Session, p: &Value) -> Result<Vec<String>> {
     Ok(v)
 }
 
+/// LAYMCH's typed form: pick the pattern object, then the objects whose layer follows it. Each
+/// pick of a destination object changes its layer at once and prompts again, until Enter.
+struct LayerMatchM {
+    source: Option<Handle>,
+}
+
+impl LayerMatchM {
+    fn new() -> Self {
+        LayerMatchM { source: None }
+    }
+}
+
+impl Interactive for LayerMatchM {
+    fn name(&self) -> &'static str {
+        "LAYMCH"
+    }
+    fn begin(&mut self, s: &mut Session) -> Result<Step> {
+        // One preselected object is the pattern object, as Match Properties takes it.
+        let pre = s.selection();
+        if s.settings.pickfirst
+            && let [h] = pre.as_slice()
+        {
+            self.source = Some(*h);
+            s.set_selection(Vec::new());
+        }
+        Ok(Step::Continue)
+    }
+    fn prompt(&self, _s: &Session) -> Prompt {
+        if self.source.is_none() {
+            Prompt::new("Select the pattern object to match the layer to", Accept::SELECT)
+        } else {
+            Prompt::new("Select objects to match the pattern object's layer", Accept::SELECT)
+        }
+    }
+    fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        match i {
+            Input::Pick(hs) => {
+                if self.source.is_none() {
+                    if let Some(h) = hs.first() {
+                        self.source = Some(*h);
+                        s.set_selection(Vec::new());
+                    }
+                    return Ok(Step::Continue);
+                }
+                let Some(src) = self.source else { return Ok(Step::Done) };
+                let layer = s.doc()?.entity(src).map(|e| e.common.layer.clone());
+                let Some(layer) = layer else {
+                    s.echo("The pattern object is gone.");
+                    return Ok(Step::Done);
+                };
+                let handles: Vec<String> = hs.iter().map(|h| h.hex()).collect();
+                let r = run_laymch(s, &json!({ "handles": handles, "layer": layer }))?;
+                let n = r.get("changed").and_then(Value::as_u64).unwrap_or(0);
+                s.echo(format!("{n} object(s) changed to layer {layer}."));
+                s.set_selection(Vec::new());
+                Ok(Step::Continue)
+            }
+            Input::Enter => Ok(Step::Done),
+            Input::Text(_) | Input::Keyword(_) => {
+                s.echo("*Invalid selection*");
+                Ok(Step::Continue)
+            }
+            _ => Ok(Step::Continue),
+        }
+    }
+}
+
 fn run_laymcur(s: &mut Session, p: &Value) -> Result<Value> {
     let ls = obj_layers(s, p)?;
     let l = ls.first().cloned().ok_or_else(|| bad("laymcur", "select an object"))?;
@@ -568,7 +644,60 @@ mod merge;
 mod tests {
     use serde_json::json;
 
-    use crate::Session;
+    use crate::{Input, Session};
+
+    /// The Layers tool-row commands prompt for their objects when started from a menu or button,
+    /// instead of running with empty parameters: LAYMCUR makes the picked object's layer current,
+    /// LAYMCH matches picked objects to the pattern object's layer, LAYLCK/LAYULK lock and unlock
+    /// the picked object's layer, and LAYISO isolates it (#152, #153, #155, #158, #159).
+    #[test]
+    fn layer_tools_pick_their_objects_when_started() {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "A" })).unwrap();
+        s.execute("layer.new", &json!({ "name": "B" })).unwrap();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute("layer.current", &json!({ "name": "A" })).unwrap();
+        s.execute("line", &json!({ "points": [[0, 5], [10, 5]] })).unwrap();
+        s.execute("layer.current", &json!({ "name": "0" })).unwrap();
+        let hs: Vec<cadcraft_doc::Handle> = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+        let layer_of = |s: &Session, h| s.doc().unwrap().entity(h).unwrap().common.layer.clone();
+        assert_eq!(layer_of(&s, hs[0]), "0");
+        assert_eq!(layer_of(&s, hs[1]), "A");
+
+        // LAYMCUR: pick one object; its layer becomes current.
+        s.start("laymcur").unwrap();
+        assert!(s.prompt_text().contains("Select an object"), "{}", s.prompt_text());
+        s.input(Input::Pick(vec![hs[1]])).unwrap();
+        assert!(s.running.is_none());
+        assert_eq!(s.doc().unwrap().header.str("CLAYER", ""), "A");
+
+        // LAYMCH: the pattern object, then objects to move to its layer, until Enter.
+        s.start("laymch").unwrap();
+        assert!(s.prompt_text().contains("pattern object"), "{}", s.prompt_text());
+        s.input(Input::Pick(vec![hs[0]])).unwrap();
+        assert!(s.prompt_text().contains("match"), "{}", s.prompt_text());
+        s.input(Input::Pick(vec![hs[1]])).unwrap();
+        assert!(s.running.is_some(), "LAYMCH asks for the next object");
+        s.input(Input::Enter).unwrap();
+        assert!(s.running.is_none());
+        assert_eq!(layer_of(&s, hs[1]), "0");
+
+        // LAYLCK and LAYULK lock and unlock the picked object's layer.
+        s.start("laylck").unwrap();
+        s.input(Input::Pick(vec![hs[0]])).unwrap();
+        assert!(s.doc().unwrap().layer("0").is_some_and(|l| l.locked));
+        s.start("layulk").unwrap();
+        s.input(Input::Pick(vec![hs[0]])).unwrap();
+        assert!(s.doc().unwrap().layer("0").is_some_and(|l| !l.locked));
+
+        // LAYISO hides the other layers, keeping the picked object's layer on.
+        s.start("layiso").unwrap();
+        s.input(Input::Pick(vec![hs[0]])).unwrap();
+        s.input(Input::Enter).unwrap();
+        assert!(s.running.is_none());
+        assert!(s.doc().unwrap().layer("A").is_some_and(|l| !l.on), "other layers hidden");
+        assert!(s.doc().unwrap().layer("0").is_some_and(|l| l.on), "picked object's layer stays on");
+    }
 
     /// Restoring many saved layers, most of them missing, takes one pass and matches without case.
     #[test]
