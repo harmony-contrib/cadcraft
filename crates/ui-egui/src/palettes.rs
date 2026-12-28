@@ -443,11 +443,10 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
         }
     });
     if let Some(c) = cmd {
-        if c.starts_with("ui.") {
-            app.start(c);
-        } else {
-            let _ = app.run(c, json!({}));
-        }
+        // Start, not run with empty parameters: the layer tools pick their objects at a
+        // prompt (LAYMCUR, LAYMCH, LAYISO, LAYLCK…), and running them with `{}` answered
+        // "select an object" or did nothing (#152, #153, #155, #158, #159).
+        app.start_reported(c);
     }
     ui.add_space(4.0);
     // Current layer combo.
