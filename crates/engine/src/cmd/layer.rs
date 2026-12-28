@@ -23,7 +23,6 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("layer.set", "Set Layer Properties", run_set)
             .params("{name, on?, frozen?, locked?, plot?, color?, linetype?, lineweight?, transparency?, description?, newVpFreeze?, plotStyle? (named plot style), newName?}"),
         CommandSpec::new("layer.current", "Make Current", run_current)
-            .menu(&["Format", "Layer Tools", "Make Current"])
             .alias(&["clayer"])
             .params("{name}"),
         CommandSpec::new("layer.delete", "Delete Layer", run_delete).params("{name}"),
@@ -664,8 +663,12 @@ mod tests {
         assert_eq!(layer_of(&s, hs[0]), "0");
         assert_eq!(layer_of(&s, hs[1]), "A");
 
-        // LAYMCUR: pick one object; its layer becomes current.
-        s.start("laymcur").unwrap();
+        // The menu has a single Make Current action. It must prompt for an object without a layer name.
+        let specs = super::specs();
+        let mut items = specs.iter().filter(|spec| spec.menu == ["Format", "Layer Tools", "Make Current"]);
+        let make_current = items.next().unwrap();
+        assert!(items.next().is_none(), "duplicate Make Current menu item");
+        s.start(make_current.id).unwrap();
         assert!(s.prompt_text().contains("Select an object"), "{}", s.prompt_text());
         s.input(Input::Pick(vec![hs[1]])).unwrap();
         assert!(s.running.is_none());
