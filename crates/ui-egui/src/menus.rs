@@ -931,7 +931,7 @@ pub fn activate(app: &mut CadApp, id: &str) {
         return;
     }
     app.cmd.buffer.clear();
-    app.start(id);
+    app.start_reported(id);
 }
 
 /// Activate the menu command `id` from a native menu bar, which takes the Edit menu's key

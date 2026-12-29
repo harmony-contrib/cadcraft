@@ -726,20 +726,35 @@ impl CadApp {
 
     /// Start a command as if typed (interactive when it has prompts).
     pub fn start(&mut self, name: &str) {
+        if let Err(e) = self.try_start(name) {
+            self.session.echo(e);
+        }
+    }
+
+    /// [`Self::start`] for a toolbar button or menu row: a command that fails also says why in
+    /// the status bar, which clears it after five seconds.
+    pub fn start_reported(&mut self, name: &str) {
+        if let Err(e) = self.try_start(name) {
+            self.session.echo(e.clone());
+            self.set_status(e);
+        }
+    }
+
+    /// The start path both entry points share; the reason a command did not start is returned
+    /// instead of being written to the history.
+    fn try_start(&mut self, name: &str) -> Result<(), String> {
         if clipboard::defer(self, name, None) {
-            return;
+            return Ok(());
         }
         // Starting another command drops a paste still waiting for the clipboard.
         if !self.paste.running {
             self.paste.cancel();
         }
-        if menus::run_ui_command(self, name, &Value::Null).is_some() {
-            return;
+        if let Some(result) = menus::run_ui_command(self, name, &Value::Null) {
+            return result.map(|_| ());
         }
         self.sync_bars();
-        if let Err(e) = self.session.start(name) {
-            self.session.echo(e.to_string());
-        }
+        self.session.start(name).map(|_| ()).map_err(|e| e.to_string())
     }
 
     /// Submit a line of command-line text. A refused line is echoed to the history; the error is
@@ -1535,6 +1550,21 @@ mod tests {
 
     fn app() -> CadApp {
         CadApp::new(Session::empty(), Services::default())
+    }
+
+    /// #158/#159: a command a toolbar button or menu row starts reports its failure in the
+    /// status bar (which clears it after five seconds), while the programmatic entry point keeps
+    /// the history alone.
+    #[test]
+    fn toolbar_command_errors_are_surfaced() {
+        let mut app = app();
+        app.start_reported("no-such-command");
+        let status = app.status.as_ref().map(|(text, _)| text.clone()).unwrap_or_default();
+        assert!(!status.is_empty(), "a failed toolbar command says why in the status bar");
+
+        app.status = None;
+        app.start("no-such-command");
+        assert!(app.status.is_none(), "the programmatic start leaves the status bar unchanged");
     }
 
     /// One real UI frame, with the OS reporting `system` as its appearance.

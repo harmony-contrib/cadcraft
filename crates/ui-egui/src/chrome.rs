@@ -122,7 +122,7 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
                     });
                 });
                 if let Some(command) = clicked {
-                    app.start(command);
+                    app.start_reported(command);
                 }
                 return;
             }
@@ -176,7 +176,7 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
                 response.on_hover_text(crate::tl!("More toolbar commands"));
             }
             if let Some(c) = clicked {
-                app.start(c);
+                app.start_reported(c);
             }
         }
     });
@@ -196,7 +196,7 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
         icons::paint(ui.painter(), plus.shrink(2.0), Icon::Plus, false);
         icons::describe_control(ui, &presp, "New Drawing", None, false);
         if presp.on_hover_text(crate::tl!("New Drawing")).clicked() {
-            app.start("new");
+            app.start_reported("new");
             app.ui.start_tab = false;
         }
         x += 24.0;
@@ -337,7 +337,7 @@ fn draw_status_toggles(
     }
     // The toggles don't cancel the active command (#1108); the dialog buttons start theirs.
     match toggle_cmd {
-        Some(c) if c.starts_with("ui.") => app.start(c),
+        Some(c) if c.starts_with("ui.") => app.start_reported(c),
         Some(c) => crate::menus::run_transparent(app, c),
         None => {}
     }
